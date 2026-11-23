@@ -15,6 +15,7 @@ import {
   fetchLiveModels,
   exchangeRelayKey,
   importDesktopKey,
+  importPastedKey,
   fetchCredits,
 } from "../src/croli.mjs"
 
@@ -151,6 +152,35 @@ test("relay 选择覆盖核心模型的网关 Key", async () => {
   }), /没有可用的 Croli 网关 Key/)
 })
 
+test("换取 Key 遇超时自动重试，新连接成功后照常返回", async () => {
+  let calls = 0
+  const result = await exchangeRelayKey(fakeJwt({ sub: "user_retry" }), {
+    fetchImpl: async () => {
+      calls++
+      if (calls === 1) throw new DOMException("The operation timed out.", "TimeoutError")
+      return json({ resources: [{ url: BASE, sk: "csk_retry", models: MODEL_SPECS.map((spec) => spec.id) }] })
+    },
+  })
+  assert.equal(result.key, "csk_retry")
+  assert.equal(calls, 2)
+})
+
+test("换取 Key 连续超时最多试 3 次后报 504", async () => {
+  let calls = 0
+  await assert.rejects(() => exchangeRelayKey(fakeJwt(), {
+    fetchImpl: async () => { calls++; throw new DOMException("The operation timed out.", "TimeoutError") },
+  }), (error) => error.status === 504)
+  assert.equal(calls, 3)
+})
+
+test("换取 Key 的业务错误不重试", async () => {
+  let calls = 0
+  await assert.rejects(() => exchangeRelayKey(fakeJwt(), {
+    fetchImpl: async () => { calls++; return json({ error: "unauthenticated" }, 401) },
+  }), (error) => error.status === 401)
+  assert.equal(calls, 1)
+})
+
 test("一次性导入只依赖临时 auth 文件，返回独立 Key 与账号 metadata", async () => {
   const dir = await mkdtemp(join(tmpdir(), "magpie-croli-test-"))
   try {
@@ -167,27 +197,68 @@ test("一次性导入只依赖临时 auth 文件，返回独立 Key 与账号 me
   }
 })
 
-test("OAuth callback 完成一次性导入，之后保存的是网关 Key", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "magpie-croli-callback-"))
-  const previous = process.env.CROLI_AUTH_FILE
-  try {
-    const file = join(dir, "auth.json")
-    await writeFile(file, JSON.stringify({ access_token: fakeJwt({ sub: "user_callback", exp: 2_000_000_000 }), refresh_token: "refresh_callback", expires_at: 2_000_000_000 }))
-    process.env.CROLI_AUTH_FILE = file
-    t.mock.method(globalThis, "fetch", async () => json({ resources: [{ url: BASE, sk: "csk_callback", models: MODEL_SPECS.map((spec) => spec.id) }] }))
-    const plugin = await CroliAuthPlugin()
-    const flow = await plugin.auth.methods[0].authorize()
-    const result = await flow.callback()
-    assert.equal(result.type, "success")
-    assert.equal(result.access, "csk_callback")
-    assert.equal(result.expires, 2_000_000_000_000)
-    assert.equal(result.refresh, "refresh_callback")
-    assert.equal(result.uid, "user_callback")
-  } finally {
-    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
-    else process.env.CROLI_AUTH_FILE = previous
-    await rm(dir, { recursive: true, force: true })
-  }
+test("手动粘贴 access_token 换取独立 Key，形状与本机导入一致", async () => {
+  const token = fakeJwt({ sub: "user_pasted", exp: 2_000_000_000 })
+  const result = await importPastedKey({
+    token,
+    refreshToken: "refresh_pasted",
+    fetchImpl: async (url) => {
+      assert.equal(url, RELAY_SEARCH)
+      return json({ resources: [{ url: BASE, sk: "csk_pasted", models: MODEL_SPECS.map((spec) => spec.id) }] })
+    },
+  })
+  assert.equal(result.key, "csk_pasted")
+  assert.equal(result.uid, "user_pasted")
+  assert.equal(result.refreshToken, "refresh_pasted")
+  assert.equal(result.expiresAt, 2_000_000_000_000)
+  assert.equal(result.metadata.croliAccessToken, token)
+  assert.equal(result.source, "pasted-client-token")
+})
+
+test("手动粘贴整份 auth.json 也能导入，单独粘贴的 refresh_token 优先", async () => {
+  const token = fakeJwt({ sub: "user_json", exp: 2_000_000_000 })
+  const document = JSON.stringify({ access_token: token, refresh_token: "refresh_in_json", expires_at: 2_000_000_000 })
+  const result = await importPastedKey({
+    token: `Bearer ${document}`,
+    refreshToken: "refresh_override",
+    fetchImpl: async () => json({ resources: [{ url: BASE, sk: "csk_json", models: MODEL_SPECS.map((spec) => spec.id) }] }),
+  })
+  assert.equal(result.key, "csk_json")
+  assert.equal(result.uid, "user_json")
+  assert.equal(result.refreshToken, "refresh_override")
+  assert.equal(result.expiresAt, 2_000_000_000_000)
+})
+
+test("空粘贴与坏 JSON 都给出清晰错误，不发请求", async () => {
+  let called = false
+  const fetchImpl = async () => { called = true; return json({}) }
+  await assert.rejects(() => importPastedKey({ token: "", fetchImpl }), /没有粘贴客户端 Token/)
+  await assert.rejects(() => importPastedKey({ token: "{broken", fetchImpl }), /不是有效 JSON/)
+  await assert.rejects(() => importPastedKey({ token: "not-a-jwt", fetchImpl }), /没有有效 access_token/)
+  assert.equal(called, false)
+})
+
+test("OAuth callback 用粘贴的客户端 Token 完成导入，之后保存的是网关 Key", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => json({ resources: [{ url: BASE, sk: "csk_callback", models: MODEL_SPECS.map((spec) => spec.id) }] }))
+  const plugin = await CroliAuthPlugin()
+  const method = plugin.auth.methods[0]
+  assert.ok(method.prompts.length > 0, "入口必须有问题，宿主才会把 inputs 传进 authorize")
+  const flow = await method.authorize({ clientToken: fakeJwt({ sub: "user_callback", exp: 2_000_000_000 }), clientRefreshToken: "refresh_callback" })
+  assert.equal(flow.opened, true)
+  const result = await flow.callback()
+  assert.equal(result.type, "success")
+  assert.equal(result.access, "csk_callback")
+  assert.equal(result.expires, 2_000_000_000_000)
+  assert.equal(result.refresh, "refresh_callback")
+  assert.equal(result.uid, "user_callback")
+})
+
+test("粘贴导入失败时 callback 返回 failed，不抛异常", async () => {
+  const plugin = await CroliAuthPlugin()
+  const flow = await plugin.auth.methods[0].authorize({ clientToken: "" })
+  const result = await flow.callback()
+  assert.equal(result.type, "failed")
+  assert.match(result.error, /没有粘贴客户端 Token/)
 })
 
 test("真实额度形状映射为今日窗口和余额窗口", async (t) => {

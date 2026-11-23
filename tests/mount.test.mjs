@@ -69,8 +69,9 @@ test("config 声明完整模型表，窗口和实测图片能力完整", async (
   }
 })
 
-test("一次性导入的 authorize 立即返回且不打开浏览器", async () => {
+test("粘贴导入的 authorize 立即返回且不打开浏览器", async () => {
   const plugin = await CroliAuthPlugin()
+  assert.ok(plugin.auth.methods[0].prompts.length > 0, "手动粘贴入口必须声明 prompts")
   const flow = await plugin.auth.methods[0].authorize()
   assert.equal(flow.opened, true)
   assert.equal(flow.method, "auto")

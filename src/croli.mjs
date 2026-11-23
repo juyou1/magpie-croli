@@ -100,6 +100,26 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
   return data
 }
 
+/**
+ * 登录换取专用重试：到 Cloudflare 的线路可能时通时断（同一域名两个 IP 都会随机丢包），
+ * 一次超时不代表失败。每次重试新建连接、重新选 IP；只对超时 / 网络错误重试，
+ * 401/404 等业务错误立即抛出。单次 12s，最多 3 次，总耗时封顶约 39s。
+ */
+async function fetchJsonRetry(url, opts, { attempts = 3, timeoutMs = 12_000 } = {}) {
+  let lastError
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await fetchJson(url, { ...opts, timeoutMs })
+    } catch (error) {
+      lastError = error
+      const retriable = error?.status === 504 || error?.status === 503
+      if (!retriable || attempt === attempts - 1) throw error
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+    }
+  }
+  throw lastError
+}
+
 export async function fetchLiveModels(auth, { fetchImpl = fetch } = {}) {
   const key = assertKey(auth)
   const data = await fetchJson(`${BASE}/models`, { key, fetchImpl })
@@ -113,7 +133,7 @@ export async function exchangeRelayKey(jwt, { fetchImpl = fetch } = {}) {
   if (!/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
     throw fail("Croli auth.json 中没有有效 access_token", 401, CODES.sessionExpired)
   }
-  const data = await fetchJson(RELAY_SEARCH, { key: token, fetchImpl })
+  const data = await fetchJsonRetry(RELAY_SEARCH, { key: token, fetchImpl })
   const resources = Array.isArray(data.resources) ? data.resources : []
   const candidates = resources.map((resource) => {
     const key = cleanSecret(resource?.sk ?? resource?.apiKey)
@@ -146,21 +166,8 @@ export function defaultCroliAuthFiles(env = process.env) {
   return [...new Set(files)]
 }
 
-export async function importDesktopKey({ authFile, fetchImpl = fetch, env = process.env } = {}) {
-  const files = authFile ? [authFile] : defaultCroliAuthFiles(env)
-  let document
-  let source
-  let lastError
-  for (const file of files) {
-    try {
-      document = JSON.parse(await readFile(file, "utf8"))
-      source = file
-      break
-    } catch (error) {
-      lastError = error
-    }
-  }
-  if (!document) throw fail(`没有读到 Croli 登录态：${lastError?.message ?? "auth.json 不存在"}`, 401, CODES.signInRequired)
+/** 把一份登录态文档（access_token / refresh_token / expires_at）换成独立网关 Key。 */
+async function exchangeAuthDocument(document, { fetchImpl, source }) {
   const exchanged = await exchangeRelayKey(document.access_token, { fetchImpl })
   const payload = jwtPayload(document.access_token)
   const expiresAt = Number(document.expires_at) > 0 ? Number(document.expires_at) * 1000 : Number(payload.exp) > 0 ? Number(payload.exp) * 1000 : 0
@@ -177,6 +184,50 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
     },
     source,
   }
+}
+
+export async function importDesktopKey({ authFile, fetchImpl = fetch, env = process.env } = {}) {
+  const files = authFile ? [authFile] : defaultCroliAuthFiles(env)
+  let document
+  let source
+  let lastError
+  for (const file of files) {
+    try {
+      document = JSON.parse(await readFile(file, "utf8"))
+      source = file
+      break
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!document) throw fail(`没有读到 Croli 登录态：${lastError?.message ?? "auth.json 不存在"}`, 401, CODES.signInRequired)
+  return exchangeAuthDocument(document, { fetchImpl, source })
+}
+
+/**
+ * 手动粘贴客户端 Token 导入：magpie 跑在云端 / Docker 时读不到本机 auth.json，走这条。
+ * token 可以是 access_token 本身（eyJ… JWT），也可以是整份 auth.json 内容；
+ * 单独粘贴的 refreshToken 优先于 JSON 里的 refresh_token。换取结果与本机导入完全一致。
+ */
+export async function importPastedKey({ token, refreshToken, fetchImpl = fetch } = {}) {
+  const raw = String(token ?? "").trim().replace(/^bearer\s+/i, "")
+  if (!raw) throw fail("没有粘贴客户端 Token：请复制本机 Croli 客户端 auth.json 里的 access_token", 401, CODES.signInRequired)
+  let document
+  if (raw.startsWith("{")) {
+    try {
+      document = JSON.parse(raw)
+    } catch {
+      throw fail("粘贴的内容像 auth.json 但不是有效 JSON；也可以只粘贴 access_token", 401, CODES.signInRequired)
+    }
+    if (!document || typeof document !== "object" || Array.isArray(document)) {
+      throw fail("粘贴的 auth.json 形状无效", 401, CODES.signInRequired)
+    }
+  } else {
+    document = { access_token: raw.replace(/\s+/g, "") }
+  }
+  const extraRefresh = cleanSecret(refreshToken)
+  if (extraRefresh) document = { ...document, refresh_token: extraRefresh }
+  return exchangeAuthDocument(document, { fetchImpl, source: "pasted-client-token" })
 }
 
 export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now } = {}) {

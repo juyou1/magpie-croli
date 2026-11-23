@@ -15,7 +15,7 @@
 
 ## 功能
 
-- **原生 API Key** —— 直接粘贴 `csk_...`，或由本机登录态一次性换取，之后脱离官方客户端。
+- **原生 API Key** —— 直接粘贴 `csk_...`，或粘贴客户端 Token 一次性换取，之后脱离官方客户端。
 - **四模型直通** —— 只展示已实测可用的 DeepSeek、GPT、Claude、Grok，不带入隐藏或失效别名。
 - **提示词零注入** —— 不添加 Croli 客户端提示词，也不增删调用方的 system、messages、tools 或 schema。
 - **流式原样返回** —— SSE 交给 magpie 转发，支持 `[DONE]`、Token usage、思考内容与工具调用。
@@ -65,7 +65,7 @@ magpie plugin add github:MYCF711/magpie-croli
 
 然后三选一：
 
-1. **一次性导入**：在 Croli 供应商卡片选择「从本机 Croli 登录态导入 API Key」。导入只发生一次，之后不再读取客户端。
+1. **粘贴客户端 Token**：在 Croli 供应商卡片选择「粘贴客户端 Token 导入 API Key」，粘贴本机 Croli 客户端 `auth.json` 里的 `access_token`（`eyJ…` 开头的 JWT，也可整份 `auth.json` 内容）；可选再填 `refresh_token` 用于自动续期。适合 magpie 跑在云端 / Docker、读不到本机登录态的部署。导入只发生一次，之后不再读取客户端。
 2. **邀请注册**：选择「使用邀请链接注册并导入」，在 `inviteSource` 下拉中选择最新账号、指定账号或手动邀请码；默认首选账号并记住选择，仅新注册账号有效。
 3. **手动粘贴**：选择「Croli 网关 API Key」，粘贴 `csk_...`。
 

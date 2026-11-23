@@ -26,6 +26,7 @@ import {
   gatewayKeyOf,
   forwardRequest,
   importDesktopKey,
+  importPastedKey,
   fetchLiveModels,
   fetchCredits,
 } from "./src/croli.mjs"
@@ -198,16 +199,50 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
 
       methods: [
         {
-          // 一次性导入：成功后保存的是独立网关 Key，之后不读取客户端。
+          // 手动粘贴客户端 Token：magpie 跑在云端 / Docker 时读不到本机 auth.json，走这条。
+          // 成功后保存的仍是独立网关 Key，之后不读取客户端。
           type: "oauth",
-          label: "从本机 Croli 登录态导入 API Key",
-          async authorize() {
+          label: "粘贴客户端 Token 导入 API Key",
+          prompts: [
+            {
+              type: "text",
+              key: "clientToken",
+              message: "客户端 access_token（eyJ… 开头的 JWT，或整份 auth.json 内容）",
+              placeholder: "从本机 Croli 客户端数据目录的 auth.json 里复制",
+              placement: "top",
+            },
+            {
+              type: "text",
+              key: "clientRefreshToken",
+              message: "refresh_token（可选，填了才能自动续期）",
+              placeholder: "auth.json 里的 refresh_token；留空则 JWT 过期后需重新粘贴",
+              placement: "top",
+            },
+          ],
+          async authorize(inputs = {}) {
+            const token = inputs.clientToken
+            const refreshToken = inputs.clientRefreshToken
             return {
               url: "https://www.croli.net/",
-              instructions: "读取一次本机登录态并换取网关 Key；不会打开浏览器，之后可脱离客户端使用。",
+              instructions: "用粘贴的客户端 Token 换取网关 Key；不会打开浏览器，之后可脱离客户端使用。",
               method: "auto",
               opened: true,
-              callback: importDesktopResult,
+              callback: async () => {
+                try {
+                  const imported = await importPastedKey({ token, refreshToken, fetchImpl: _options.fetchImpl })
+                  return {
+                    type: "success",
+                    access: imported.key,
+                    refresh: imported.refreshToken,
+                    expires: imported.expiresAt,
+                    accountId: "",
+                    uid: imported.uid,
+                    metadata: imported.metadata,
+                  }
+                } catch (error) {
+                  return { type: "failed", error: String(error?.message ?? error) }
+                }
+              },
             }
           },
         },

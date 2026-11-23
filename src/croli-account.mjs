@@ -118,6 +118,9 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
   let token = secret(auth.refresh)
   if (!token && desktopAllowed) token = secret(desktop.refresh_token)
   if (!token) {
+    // 云端 / Docker 粘贴导入可能没填 refresh_token，本机也没有登录文件：
+    // 保持原样不续期（网关 Key 仍可聊天），不要每 30 秒重试一次跨账号校验。
+    if (!desktopSub) return undefined
     // 先在本地验证账号，再允许 importDesktopKey 进入 relay，避免任何 A/B 交换请求。
     assertUidMatch(auth, desktopSub, "桌面登录账号")
     const imported = await importDesktopKey({ fetchImpl, env })

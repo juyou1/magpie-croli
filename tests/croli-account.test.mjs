@@ -283,6 +283,18 @@ test("无 refresh 且桌面是 B 时在任何网络请求前拒绝", async () =>
   }
 })
 
+test("无 refresh 且本机没有登录文件时保持原样，不抛错也不发请求", async () => {
+  const auth = account()
+  delete auth.refresh
+  let networkCalls = 0
+  const result = await refreshAccount(auth, {
+    env: { CROLI_AUTH_FILE: join(tmpdir(), "croli-missing-auth-file.json") },
+    fetchImpl: async () => { networkCalls++; throw new Error("不应发出网络请求") },
+  })
+  assert.equal(result, undefined)
+  assert.equal(networkCalls, 0)
+})
+
 test("Clerk 返回不同 sub 时在 relay 前拒绝合并", async () => {
   let relayCalls = 0
   await assert.rejects(

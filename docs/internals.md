@@ -24,15 +24,17 @@ DSH / 其他 OpenAI 客户端
 
 宿主直接保存 `{ type: "api", key }`。这是推荐路径：没有 `authorize()`、没有网络、没有 OAuth 刷新。
 
-### 一次性导入
+### 一次性导入（粘贴客户端 Token）
 
-`auth.methods[0]` 使用脚手架的本机客户端导入形态：
+`auth.methods[0]` 是手动粘贴形态，云端 / Docker 部署读不到本机 `auth.json` 也能用：
 
-1. `authorize()` 立即返回 `opened: true`，不等待网络。
-2. `callback()` 读取一次 Croli `auth.json` 的 Clerk access token。
-3. 用 `GET https://api.croli.net/relay/api/relay/search` 换取覆盖核心模型的 `sk`（判据见 `CORE_MODEL_IDS`）。
+1. `prompts` 声明两问：`clientToken`（access_token JWT 或整份 `auth.json` 内容）与可选的 `clientRefreshToken`。
+2. `authorize(inputs)` 立即返回 `opened: true`，不等待网络；答案经闭包交给 callback。
+3. `callback()` 调 `importPastedKey()`，用 `GET https://api.croli.net/relay/api/relay/search` 换取覆盖核心模型的 `sk`（判据见 `CORE_MODEL_IDS`）。
 4. 宿主保存 `{ type: "oauth", access: <sk>, refresh: <Clerk refresh token>, expires: <ms> }`。
 5. 聊天只使用 `sk`；账户 JWT 用于积分、签到、每日任务和邀请。
+
+`importDesktopKey()`（读本机 `auth.json`）仍保留，供邀请注册流程与续期回退使用；两者共用同一份换取与映射逻辑。
 
 `refresh()` 通过 `https://clerk.croli.net/oauth/token` 的公共客户端表单续期，只发送 `grant_type`、`client_id`、`refresh_token` 三项。新 refresh token 非空就替换，否则保留旧值；同账号 single-flight。遇到 `invalid_grant` 时，仅在本机登录文件提供了不同 token 的情况下重试一次，用于兼容官方客户端已经轮换 token 的场景。网络错误不会误删账号。
 

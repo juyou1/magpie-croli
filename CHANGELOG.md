@@ -1,5 +1,13 @@
 # 更新记录
 
+## 未发布
+
+**第一种登录方式改为手动粘贴客户端 Token**
+
+- 「从本机 Croli 登录态导入 API Key」改为「粘贴客户端 Token 导入 API Key」：magpie 跑在云端 / Docker 时读不到本机 `auth.json`，现在直接粘贴 `access_token`（或整份 `auth.json` 内容）即可换取网关 Key；可选粘贴 `refresh_token` 保留自动续期。
+- 新增 `importPastedKey()`，与 `importDesktopKey()` 共用换取与映射逻辑；本机导入函数保留，邀请注册流程不受影响。
+- 登录换取网关 Key 增加自动重试：到 Cloudflare 的线路时通时断（同域名两个 IP 随机丢包），单次 12s 超时后新建连接重选 IP，最多 3 次；401/404 等业务错误不重试。
+
 ## 0.1.7 — 2026-11-21
 
 **核心判据去掉不可服务的 `grok-4.6`；模型数量文案改为不写死**
