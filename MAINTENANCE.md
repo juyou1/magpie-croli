@@ -9,38 +9,49 @@
 | 插件 | `magpie-croli` |
 | 显示名 | `Croli 免费模型 Croli Free Models` |
 | provider | `croli` |
-| 当前版本 | `0.1.5`（GitHub 源码与 Release，未发 npm） |
+| 当前版本 | `0.1.11`（GitHub 源码与 Release，未发 npm） |
 | 上游脚手架 | `MYCF711/magpie-plugin-scaffold` v0.3.14 / `d4c7a5014f64f3582b92a9a3e543949b57c6e96c` |
-| 定位 | 四模型原生 API Key 直通，脱离 Croli 客户端，零客户端提示词注入 |
+| 定位 | 静态表 8 条按上游目录实时过滤，本机设备签名直通，零客户端提示词注入 |
 
-## 二、当前状态（2026-11-20）
+## 二、当前状态（2026-12-02）
 
 ```text
-分支        main（GitHub MYCF711/magpie-croli 首发）
-版本        0.1.5
+分支        main（GitHub MYCF711/magpie-croli）
+版本        0.1.11（吸收二改维护版 0.1.8–0.1.10）
 发布状态    GitHub 源码与 Release；无 npm
 ```
 
 | 资产 | 数量 |
 |---|---:|
-| `src/` 模块 | 33 个 |
-| `tests/` | 34 个 / 427 条 |
-| 对外模型 | 4 个 |
+| `src/` 模块 | 34 个 |
+| `tests/` | 35 个 / 439 条 |
+| 对外模型 | 静态表 8 个，按上游目录过滤后展示 |
 | 图片实测 | 4 / 4 通过 |
 | 独立流式实测 | 4 / 4 通过 |
 
 已验证：
 
 - `node scripts/check.mjs`：45 通过 / 0 警告 / 0 失败；
-- `node --test`：427 通过 / 0 失败；
-- `node scripts/check-ua.mjs .` 与 `check-error-codes.mjs`：0 失败；
+- `node --test`：439 通过 / 0 失败；`npm run test:ci`（无本机设备凭据）同样 439 通过；
+- `node scripts/check-ua.mjs .` 与 `check-error-codes.mjs`：0 失败；`check-docs` 4 通过；
 - `node scripts/privacy-scan.mjs`：PASS；
-- `npm pack --dry-run`：116 个文件，含 README、CHANGELOG、docs、测试与 Croli 适配层；
-- `scripts/verify-live.mjs`：只给网关 Key、登录文件路径不存在时，四模型仍全部完成流式调用；
-- `scripts/verify-host.mjs`：真实 Magpie 宿主目录精确四项，四个宿主流式请求全部通过；
-- 账户验证：今日签到已领取 100 积分；邀请码稳定复用，邀请人 2500 / 被邀请人 3000；
-- `scripts/verify-account.mjs`：任务、签到和邀请链接真实通过，证据不含 token；
-- 图片探针：四模型均正确读出 `MAGPIE`。
+- `npm pack --dry-run`：119 个文件，含 README、CHANGELOG、docs、测试与 Croli 适配层；
+- `scripts/verify-live.mjs`：只给网关 Key、登录文件路径不存在时，当时那四个模型仍全部完成流式调用
+  （**0.1.5 时代记录**，见下方「本版未复验」）；
+- `scripts/verify-host.mjs`：真实 Magpie 宿主目录精确四项，四个宿主流式请求全部通过（同上）；
+- 账户验证：签到、邀请码复用、`verify-account.mjs` 均曾真实通过，证据不含 token（同上）；
+- 图片探针：当时四个模型均正确读出 `MAGPIE`（同上）。
+
+**本版未复验（0.1.11 吸收时的真实状态）**：
+
+- 上游在线实测一条都没重跑 —— 吸收当天这台机器上**没有可用的 Croli 设备凭据**
+  （`secret:free-device-key.croli` 不在凭据管理器里），因此：
+  - 设备签名的端到端可用性**未实测**（只验证了签名算法、canonical、验签与注入路径的单元测试）；
+  - `/v1/models` 的实时条数、各模型当前状态**未复验**；README 里那一列是引用 2026-11-30 的实测，
+    不是本版当场验过的；
+  - `scripts/verify-live.mjs` / `verify-host.mjs`（真机四模型）本版**未重跑**。
+- 本机能确认的只有：无凭据时请求返回明确的 400（不是登录失效）、
+  网关在无签名时确实回 `403 access_denied`（所以签名确实是必需的）。
 
 ## 三、下一步
 
@@ -58,7 +69,7 @@
 - 不把真实 Key、JWT、用户账号或本机路径写进仓库。
 - 不添加、删除或改写调用方 system、messages、tools 与 schema。
 - 不将消耗积分的模型误标为永久免费。
-- 代码交付必须重新跑完整检查、测试、脱敏和 pack；真实行为改动还要重跑四模型 live。
+- 代码交付必须重新跑完整检查、测试、脱敏和 pack；真实行为改动还要重跑在线 live（`scripts/verify-live.mjs`），并如实记录哪些没跑。
 
 ## 五、给接手者的最短路径
 

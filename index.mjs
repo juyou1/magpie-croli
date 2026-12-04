@@ -175,7 +175,8 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
       provider: PROVIDER,
       icon: ICON,
       maxConcurrency: 4,
-      refreshLead: 5 * 60_000,
+      // 24 小时会话提前 6 小时续：笔记本合盖/休眠错过 5 分钟窗口时会直接掉登录。
+      refreshLead: 6 * 60 * 60_000,
       options: [
         {
           key: "stream-usage",
@@ -392,6 +393,16 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
           try {
             const result = await checkinToday(auth)
             usageCache.clear(key)
+            // 每日首聊任务只需账户凭证上报一次 agent_turn_completed 事件，服务端自动发放。
+            // 上游给模型接口加了设备签名门槛后，真实对话可能拿不到，签到后顺手把当天任务结掉。
+            try {
+              const chat = await recordDailyConversation(auth, "croli-checkin", {})
+              if (chat?.status === "claimed") {
+                result.message = `${result.message} · 每日首次对话 +${chat.credit}`
+              }
+            } catch {
+              // 任务上报失败不影响签到结果。
+            }
             if (option("invite_preferred", true)) {
               try {
                 const invite = await ensureInvite(auth, { cacheDir: _options.inviteCacheDir })
@@ -408,14 +419,14 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
       },
     },
 
-    // ⑦ 每账号目录只保留四个已验证模型；目录失败回退静态表，401 才标记 Key 失效。
+    // ⑦ 每账号目录按上游实际模型过滤；目录失败回退静态表，401 才标记 Key 失效。
     provider: {
       id: PROVIDER,
       async models(_provider, { auth } = {}) {
         const fallback = staticModels()
         if (!gatewayKeyOf(auth)) return fallback
         try {
-          const live = await fetchLiveModels(auth)
+          const live = await fetchLiveModels(auth, { deviceIdentity: _options.deviceIdentity })
           const out = {}
           for (const model of live) out[model.id] = { ...fallback[model.id], ...model }
           return out

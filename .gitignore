@@ -10,3 +10,6 @@ kifu/
 
 # 本机真实模型验证结果（不含密钥，但不作为发布包内容）
 verification/
+
+# bun 安装产物（magpie 侧读 node_modules 里的那份，仓库根不需要）
+/.bun-tag

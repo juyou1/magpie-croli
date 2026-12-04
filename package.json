@@ -1,7 +1,7 @@
 {
   "name": "magpie-croli",
-  "version": "0.1.7",
-  "description": "Expose the verified Croli gateway models through magpie with native API-key passthrough and no official-client prompt injection.",
+  "version": "0.1.11",
+  "description": "Expose the verified Croli gateway models through magpie with native API-key passthrough, device signing for Croli free models, and no official-client prompt injection.",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
@@ -47,9 +47,9 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/MYCF711/magpie-croli.git"
+    "url": "git+https://github.com/MYCF711/magpie-croli.git"
   },
-  "homepage": "https://github.com/MYCF711/magpie-croli",
+  "homepage": "https://github.com/MYCF711/magpie-croli#readme",
   "bugs": {
     "url": "https://github.com/MYCF711/magpie-croli/issues"
   },
@@ -63,6 +63,7 @@
   },
   "scripts": {
     "test": "node --test",
+    "test:ci": "node scripts/run-ci-suite.mjs",
     "check": "node scripts/check.mjs",
     "check:errors": "node scripts/check-error-codes.mjs .",
     "check:ua": "node scripts/check-ua.mjs .",

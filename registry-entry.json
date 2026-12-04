@@ -5,7 +5,7 @@
     "croli"
   ],
   "summary": {
-    "en": "Four Croli models with native API-key passthrough, daily check-in/tasks, and token-safe official invite links.",
-    "zh": "四模型原生 API Key 直通，支持每日签到/任务与不泄露 token 的官方邀请链接。"
+    "en": "Croli provider for magpie: device signing for Croli free models, automatic sign-in renewal, credits, daily check-in and invite links. Model calls work directly once Croli has been signed in on this machine.",
+    "zh": "magpie 里的 Croli 供应商：支持免费模型的设备签名、登录自动续期，另有积分、每日签到与邀请链接。本机登录过 Croli 客户端后，模型可直接调用。"
   }
 }

@@ -5,6 +5,7 @@ import { join } from "node:path"
 
 import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, readBody } from "./http.mjs"
+import { deviceSignHeaders } from "./device-sign.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { rewriteRefusal } from "./status.mjs"
 
@@ -26,7 +27,6 @@ export const CREDITS_BALANCE = "https://ds.croli.net/credits/v1/account/balance"
  */
 export const CORE_MODEL_IDS = Object.freeze([
   "DeepSeek-V4.1-Flash",
-  "gpt-6-luna",
   "claude-opus-5.5",
 ])
 
@@ -39,7 +39,7 @@ export const MODEL_SPECS = Object.freeze([
   { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", context: 1_000_000, output: 128_000, efforts: ["low", "medium", "high"] },
   { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", context: 1_000_000, output: 128_000, efforts: ["low", "medium", "high"] },
   { id: "claude-opus-5.5", name: "Claude Opus 5.5", context: 1_000_000, output: 128_000, efforts: ["low", "medium", "high"] },
-  { id: "claude-sonnet-5", name: "Claude Sonnet 5", context: 1_000_000, output: 128_000, efforts: ["low", "medium", "high"] },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", context: 1_000_000, output: 128_000, efforts: ["low", "medium", "high"] },
   { id: "grok-4.6", name: "Grok 4.6", context: 500_000, output: 450_000, efforts: ["low", "medium", "high"] },
 ])
 
@@ -75,12 +75,12 @@ function authHeaders(key, json = false) {
   }
 }
 
-async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, method = "GET", body } = {}) {
+async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, method = "GET", body, extraHeaders = {} } = {}) {
   let response
   try {
     response = await fetchImpl(url, {
       method,
-      headers: authHeaders(key, body !== undefined),
+      headers: { ...authHeaders(key, body !== undefined), ...extraHeaders },
       ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(timeoutMs),
       redirect: "error",
@@ -120,9 +120,15 @@ async function fetchJsonRetry(url, opts, { attempts = 3, timeoutMs = 12_000 } = 
   throw lastError
 }
 
-export async function fetchLiveModels(auth, { fetchImpl = fetch } = {}) {
+export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity } = {}) {
   const key = assertKey(auth)
-  const data = await fetchJson(`${BASE}/models`, { key, fetchImpl })
+  const url = `${BASE}/models`
+  const data = await fetchJson(url, {
+    key,
+    fetchImpl,
+    // /v1/models 也走设备门槛：不签名会被上游当成旧客户端直接 403（access_denied）。
+    extraHeaders: deviceSignHeaders({ sk: key, method: "GET", url, body: null, identity: deviceIdentity }),
+  })
   if (!Array.isArray(data.data)) throw fail("Croli /models 缺少 data 数组", 502, CODES.upstreamError)
   const present = new Set(data.data.map((row) => row?.id).filter(Boolean))
   return MODEL_SPECS.filter((spec) => present.has(spec.id)).map((spec) => ({ id: spec.id, name: spec.name }))
@@ -265,7 +271,7 @@ function gatewayUrl(input) {
 }
 
 /** 只改鉴权、模型前缀和 stream usage；messages/system/tools 保持原样。 */
-export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true } = {}) {
+export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity } = {}) {
   let key
   let url
   try {
@@ -281,6 +287,8 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   for (const [name, value] of incoming) {
     const lower = name.toLowerCase()
     if (["authorization", "x-api-key", "x-goog-api-key", "host", "content-length", "content-encoding", "user-agent"].includes(lower)) continue
+    // 设备头只能由本机私钥重签；透传旧值会变成 missing_signature / bad_signature。
+    if (lower.startsWith("x-croli-device-") || lower === "x-croli-timestamp" || lower === "x-croli-nonce" || lower === "x-croli-signature") continue
     headers[name] = value
   }
   if (!Object.keys(headers).some((name) => name.toLowerCase() === "content-type")) headers["content-type"] = "application/json"
@@ -291,9 +299,17 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     body = rewriteJsonBody(body, [stripModelPrefix(PROVIDER), ...(includeUsage ? [ensureStreamUsage] : [])])
   }
 
+  const method = init?.method ?? request?.method ?? "POST"
+  try {
+    // deviceIdentity 只给测试注入固定密钥用；生产路径留空，由本机凭据管理器读取。
+    Object.assign(headers, deviceSignHeaders({ sk: key, method, url, body: body ?? null, identity: deviceIdentity }))
+  } catch (error) {
+    return errorResponse(error?.message ?? String(error), 400, CODES.invalidRequest)
+  }
+
   try {
     const response = await fetchImpl(url, {
-      method: init?.method ?? request?.method ?? "POST",
+      method,
       headers,
       body,
       signal: init?.signal ?? request?.signal ?? AbortSignal.timeout(300_000),

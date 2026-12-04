@@ -8,6 +8,75 @@
 - 新增 `importPastedKey()`，与 `importDesktopKey()` 共用换取与映射逻辑；本机导入函数保留，邀请注册流程不受影响。
 - 登录换取网关 Key 增加自动重试：到 Cloudflare 的线路时通时断（同域名两个 IP 随机丢包），单次 12s 超时后新建连接重选 IP，最多 3 次；401/404 等业务错误不重试。
 
+## 0.1.11 — 2026-12-02
+
+**吸收二改维护版 0.1.8–0.1.10：恢复免费模型调用（设备签名）、登录续期不再掉线、客户端门槛不再误伤账号**
+
+本仓库上一版是 0.1.7；qaz139688/magpie-croli（同一项目的二改维护版，MIT）在这期间发了三个版本。
+这一版把它们的功能改动一次性吸收回来，并在吸收时逐条核过代价 —— 有代价的做法没抄，改法与理由见本节末尾。
+
+### 设备签名（原 0.1.10）
+
+- 新增 `src/device-sign.mjs`：读本机 Croli 客户端注册的设备私钥（Windows 凭据管理器
+  `secret:free-device-key.croli`，PKCS#8 ECDSA P-256），按网关要求算每次请求的设备签名，
+  补齐 `x-croli-device-id` / `x-croli-timestamp` / `x-croli-nonce` / `x-croli-signature` 四个头。
+  `device_id` = `sha256(0x04||X||Y)`，签名串是六行、以换行（LF）连接的 canonical，`base64url(DER)`。
+- `forwardRequest` 转发前统一重签，并丢掉外部透传的旧设备头（透传会变成
+  `missing_signature` / `bad_signature`）。`OFFICIAL_UA` 换成官方客户端的 Firefox 140 串。
+- `/v1/models` 也走同一套签名。之前目录请求不带签名被上游按旧客户端回 403，
+  插件只能回退静态表，导致已下架的 `gpt-6-luna` / `grok-4.6` 一直出现在模型列表里。
+- 设备凭据缺失时返回明确的 400 文案（说清「去装/登录客户端」，不是登录失效），不标账号。
+
+### 客户端门槛识别（原 0.1.9）
+
+- 上游 2026-11-26 给免费池加了服务端设备校验，网关 Key 直连一律 `403 access_denied`。
+  `src/status.mjs` 现在把这类 403 翻译成 `404 model_not_found`（`type: croli_device_gate`、
+  `vendorCode: access_denied`），保留上游原文，并写清「不是 Key 失效、不用重新登录」。
+  这条 404 只搁置这一个模型，渠道组能正常落到下一个供应商。
+- 真登录失效的 403（含「未登录 / not_logged_in」等文案）仍原样透传，不受影响。
+
+### 登录续期持久化（原 0.1.10）
+
+- Clerk `refresh_token` 是一次性轮换的：刷新成功后先把新 access/refresh token
+  **原子写回本机 Croli `auth.json`**，再拿新 JWT 换网关 Key；
+  relay 临时失败保留旧 `csk_` Key，不把一次网络错误当成登录失效。
+  官方客户端先续过期时直接采用它的新 token，不再消耗一次 refresh。
+- `refreshLead` 从 5 分钟提到 6 小时：实测 Clerk 会话有效期 24 小时，
+  笔记本合盖/休眠错过 5 分钟窗口就会直接掉登录。
+
+### 签到与任务（原 0.1.8）
+
+- `CORE_MODEL_IDS` 去掉上游已下架的 `gpt-6-luna`，改为 `DeepSeek-V4.1-Flash` + `claude-opus-5.5`。
+  旧判据会让所有正常账号登录时报「免费资源中没有可用的 Croli 网关 Key（缺核心模型）」。
+- `auth.checkin` 签到成功后顺带结算当日「每日首次对话」：服务端只需账户凭证上报一次
+  `agent_turn_completed` 事件即可自动发放，上报失败不影响签到结果。
+  真实对话完成后的上报逻辑保留，eventId 按周期幂等，不会重复领取。
+
+### 测试与文档
+
+- 设备身份支持注入：`deviceSignHeaders({ identity })`、`forwardRequest(..., { deviceIdentity })`、
+  `CroliAuthPlugin({}, { deviceIdentity })`；测试用 `generateKeyPairSync` 现场造密钥，
+  绝不读真实凭据，所以没有客户端私钥的 Linux runner 也能跑全套。
+- 新增 `tests/device-sign.test.mjs`（`device_id` 算法、六行 canonical、验签），
+  以及登录持久化、relay 失败保留 Key、官方客户端先续期三条用例。
+- 新增 `npm run test:ci`（`CROLI_DEVICE_KEY_DISABLE=1`）模拟 GitHub 的无本机凭据环境；
+  `pre-push` 全档改用它，避免「本地全绿、CI 语义测试红」。
+- `src/` 34 个模块 / `tests/` 35 个文件 / 439 条用例；
+  `node scripts/check.mjs` 45/45、`check-ua` 0 失败、`privacy-scan` 0 处、`check-docs` 全过。
+
+### 吸收时改掉的三处（没照抄）
+
+- **设备私钥不落盘。** 二改版把 PKCS#8 明文缓存到 `~/.cache/magpie/croli-device-key.json`
+  以免每次读凭据（一次 PowerShell 握手实测 0.9 秒）。代价是私钥以明文留在用户目录，
+  而 Node 的 `mode: 0o600` 在 Windows 上只有一个只读标志、挡不住同用户进程。
+  改成**只在进程内缓存**：多花那 0.9 秒（且只在本进程第一次签名时花），私钥仍只在凭据管理器里。
+- **不写死「6 个在线模型」这类会过期的事实。** 那 6 条是二改版 2026-11-30 的实测，
+  本次吸收没有客户端凭据、无法复验。README 改成「静态表 8 条，按上游目录实时过滤」，
+  并注明那一列状态的来源与日期；权威读数交给 `magpie provider models croli`。
+- **仓库身份仍是我们自己的。** 二改版把 `repository` / `homepage` / 安装命令都指向了
+  `qaz139688/magpie-croli`。本仓库保持 `MYCF711/magpie-croli` 不变，
+  二改版的贡献按 MIT 在 [NOTICE.md](./NOTICE.md) 里署名。
+
 ## 0.1.7 — 2026-11-21
 
 **核心判据去掉不可服务的 `grok-4.6`；模型数量文案改为不写死**
@@ -59,6 +128,10 @@
 - 手动输入支持官方邀请链接或邀请码，拒绝外部 URL、JWT、refresh token 和网关 Key；预留码不被自动覆盖。
 - 账号索引只保存稳定 uid 的散列文件名与首次/最近见到时间；真实邀请码仅存本机缓存，不进入 Git 仓库。
 - 新增 4 项邀请源测试，27 项相关测试通过；真实本机默认链接与注册授权链接一致。
+
+> 关于 `0.1.0`–`0.1.2`：这三个版本早于本仓库的第一个提交（`d97342f`，版本号已经是 `0.1.3`），
+> 所以它们**没有对应的 commit 和 tag**，`check-maintenance` 会一直把它们列为「有 CHANGELOG 节但没有 tag」。
+> 这不是漏发，是历史边界：当时的改动没有进入 git 历史，无法补 tag。
 
 ## 0.1.2 — 2026-11-20
 

@@ -1,5 +1,14 @@
 # NOTICE
 
+## 本项目的来源
+
+- 本仓库：[MYCF711/magpie-croli](https://github.com/MYCF711/magpie-croli)（MIT License）。
+- 设备签名、登录续期持久化、客户端门槛识别等改动吸收自
+  [qaz139688/magpie-croli](https://github.com/qaz139688/magpie-croli) 二改维护版
+  （MIT License，同为上面这个项目的派生物），对应其 0.1.8–0.1.10 三个版本，
+  清单见 [CHANGELOG.md](./CHANGELOG.md) 的 0.1.11 一节。
+  吸收时改掉的部分（不抄有代价的做法）也在那一节里逐条写明。
+
 本项目的部分**协议原语与工程模式**提炼自以下以 MIT 许可发布的项目。实现已改写为厂商无关的通用版本：
 没有复制厂商域名、签名算法、登录页选择器、模型目录或额度表。
 
