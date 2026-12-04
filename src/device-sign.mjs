@@ -20,6 +20,9 @@
 
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign } from "node:crypto"
 import { execFileSync } from "node:child_process"
+import { mkdirSync, writeFileSync, unlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 export const CREDENTIAL_TARGET = "secret:free-device-key.croli"
 
@@ -72,21 +75,57 @@ if ([string]::IsNullOrWhiteSpace($value)) { exit 3 }
  * 但「读到之后怎么用」的路径（缓存、签名、缺凭据的出口）在 Linux 上也必须能测。
  * 不给 `exec` 时按真实平台判断；给了就按调用方指定的平台跑，测试因此不必依赖 runner 的系统。
  */
+// 找一个当前进程真能写的临时目录。
+//
+// magpie 把插件子进程关进沙箱（LingxiSandboxUsers），%TEMP% 不可写：Add-Type 编译
+// C# 时往 %TEMP% 落 .tmp 被拒（UnauthorizedAccessException）→ 脚本中止 → 误报「未找到设备凭据」。
+// 宿主允许子进程写自己的 plugin-work（宿主 cwd 下，MCP 子进程也往那存文件），把 TEMP/TMP 指过去即可。
+// 正常环境 %TEMP% 可写，原样返回，不产生任何副作用。
+function writableTempDir(env) {
+  const home = env?.USERPROFILE || env?.HOME || ""
+  const candidates = [
+    env?.TEMP || env?.TMP || tmpdir(),
+    join(process.cwd(), "plugin-work"),
+    home ? join(home, ".config", "magpie", "plugin-work") : "",
+  ]
+  for (const dir of candidates) {
+    if (!dir) continue
+    try {
+      mkdirSync(dir, { recursive: true })
+      const probe = join(dir, `.croli-tmp-probe-${process.pid}-${randomBytes(4).toString("hex")}`)
+      writeFileSync(probe, "")
+      unlinkSync(probe)
+      return dir
+    } catch { /* 这个目录不可写，试下一个 */ }
+  }
+  return undefined
+}
+
 export function readCredentialFromWindows({ exec = execFileSync, env = process.env, platform = process.platform } = {}) {
   if (platform !== "win32") return null
   const script = POWERSHELL_READ.replace("${CREDENTIAL_TARGET}", CREDENTIAL_TARGET)
-  try {
-    const out = exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
-      encoding: "utf8",
-      timeout: 20_000,
-      windowsHide: true,
-      env,
-    })
-    const value = String(out || "").trim()
-    return value.startsWith("M") ? value : null
-  } catch {
-    return null
+  // 宿主可能给插件净化过的 PATH，裸名 powershell.exe 解析不到 → ENOENT；先用 SystemRoot 绝对路径，再退回裸名。
+  const root = env?.SystemRoot || env?.SYSTEMROOT || "C:\\Windows"
+  const candidates = [`${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, "powershell.exe"]
+  // 沙箱里 %TEMP% 不可写会让 Add-Type 编译失败；把子进程 TEMP/TMP 指到可写目录。
+  const tempDir = writableTempDir(env)
+  const childEnv = tempDir ? { ...env, TEMP: tempDir, TMP: tempDir } : env
+  for (const exe of candidates) {
+    try {
+      const out = exec(exe, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+        encoding: "utf8",
+        timeout: 20_000,
+        windowsHide: true,
+        env: childEnv,
+      })
+      const value = String(out || "").trim()
+      return value.startsWith("M") ? value : null
+    } catch (error) {
+      // 只有「解释器没找到」才换下一个候选；凭据真缺失/其它错误直接返回 null。
+      if (error?.code !== "ENOENT") return null
+    }
   }
+  return null
 }
 
 function sha256hex(data) {
