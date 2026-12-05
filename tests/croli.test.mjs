@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { CroliAuthPlugin } from "../index.mjs"
-import { createHash, generateKeyPairSync } from "node:crypto"
+import { createHash, generateKeyPairSync, verify } from "node:crypto"
 import { OFFICIAL_UA, CODES } from "../src/http.mjs"
 
 // 测试用的固定设备身份：CI 是 Linux，读不到 Windows 凭据，必须注入。
@@ -255,6 +255,62 @@ test("空粘贴与坏 JSON 都给出清晰错误，不发请求", async () => {
   await assert.rejects(() => importPastedKey({ token: "{broken", fetchImpl }), /不是有效 JSON/)
   await assert.rejects(() => importPastedKey({ token: "not-a-jwt", fetchImpl }), /没有有效 access_token/)
   assert.equal(called, false)
+})
+
+// 云端粘贴登录：设备私钥随账号 metadata 保存，转发/目录都用它签名，不依赖本机凭据或 env。
+const deviceIdOfKey = (publicKey) => {
+  const jwk = publicKey.export({ format: "jwk" })
+  return createHash("sha256").update(Buffer.concat([Buffer.from("04", "hex"), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")])).digest("hex")
+}
+
+test("粘贴设备私钥随账号保存，转发用它签名（云端无需本机凭据）", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  const token = fakeJwt({ sub: "user_cloud", exp: 2_000_000_000 })
+  const imported = await importPastedKey({
+    token,
+    deviceKey: pkcs8,
+    fetchImpl: async () => json({ resources: [{ url: BASE, sk: "csk_cloud", models: MODEL_SPECS.map((spec) => spec.id) }] }),
+  })
+  assert.equal(imported.metadata.croliDeviceKey, pkcs8)
+  const account = { type: "oauth", access: imported.key, metadata: imported.metadata }
+  let captured
+  const body = JSON.stringify({ model: "gpt-6-luna", messages: [] })
+  await forwardRequest(`${BASE}/chat/completions`, { method: "POST", body }, account, {
+    fetchImpl: async (url, init) => {
+      captured = { url, init }
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    },
+  })
+  assert.equal(captured.init.headers["x-croli-device-id"], deviceIdOfKey(publicKey))
+  const canonical = [
+    "POST", "/v1/chat/completions",
+    captured.init.headers["x-croli-timestamp"], captured.init.headers["x-croli-nonce"],
+    createHash("sha256").update(captured.init.body).digest("hex"),
+    createHash("sha256").update("csk_cloud").digest("hex"),
+  ].join("\n")
+  assert.equal(verify("sha256", Buffer.from(canonical), publicKey, Buffer.from(captured.init.headers["x-croli-signature"], "base64url")), true)
+})
+
+test("粘贴无效设备私钥立刻报错，不发 relay 请求", async () => {
+  let called = false
+  const fetchImpl = async () => { called = true; return json({}) }
+  const token = fakeJwt({ sub: "user_badkey" })
+  await assert.rejects(() => importPastedKey({ token, deviceKey: "这不是私钥", fetchImpl }), /设备私钥无效/)
+  await assert.rejects(() => importPastedKey({ token, deviceKey: Buffer.from([0x30, 0x03, 0x01, 0x01, 0xff]).toString("base64"), fetchImpl }), /设备私钥无效/)
+  assert.equal(called, false)
+})
+
+test("fetchLiveModels 用账号粘贴的设备私钥签名", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  const account = { type: "oauth", access: "csk_models", metadata: { croliDeviceKey: pkcs8 } }
+  let captured
+  const live = await fetchLiveModels(account, {
+    fetchImpl: async (url, init) => { captured = { url, init }; return json({ data: [{ id: "gpt-6-luna" }] }) },
+  })
+  assert.equal(captured.init.headers["x-croli-device-id"], deviceIdOfKey(publicKey))
+  assert.deepEqual(live, [{ id: "gpt-6-luna", name: "GPT-6 Luna" }])
 })
 
 test("OAuth callback 用粘贴的客户端 Token 完成导入，之后保存的是网关 Key", async (t) => {

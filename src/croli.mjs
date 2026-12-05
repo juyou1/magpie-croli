@@ -5,7 +5,7 @@ import { join } from "node:path"
 
 import { rawCredentialOf } from "./credential.mjs"
 import { CODES, OFFICIAL_UA, errorResponse, errorText, readBody } from "./http.mjs"
-import { deviceSignHeaders } from "./device-sign.mjs"
+import { deviceSignHeaders, deviceIdentityFromText } from "./device-sign.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { rewriteRefusal } from "./status.mjs"
 
@@ -64,6 +64,19 @@ function assertKey(auth) {
     throw fail("这里需要 csk_ 网关 Key，不是 Croli 登录 JWT；请用一次性导入或改填网关 Key", 401, CODES.signInRequired)
   }
   return key
+}
+
+// 登录时粘贴的设备私钥存在账号 metadata.croliDeviceKey，随凭证一起被宿主保存/续期。
+// 有就用它签名（云端就靠这条），没有返回 undefined 交给 deviceSignHeaders 回退 env/本机凭据。
+function accountDeviceIdentity(auth) {
+  const stored = auth?.metadata?.croliDeviceKey
+  if (!stored) return undefined
+  return deviceIdentityFromText(stored)
+}
+
+// 测试注入的 deviceIdentity 优先；否则用账号粘贴的私钥；都没有才回退本机/env。
+function resolveSignIdentity(auth, deviceIdentity) {
+  return deviceIdentity !== undefined ? deviceIdentity : accountDeviceIdentity(auth)
 }
 
 function authHeaders(key, json = false) {
@@ -127,7 +140,7 @@ export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity 
     key,
     fetchImpl,
     // /v1/models 也走设备门槛：不签名会被上游当成旧客户端直接 403（access_denied）。
-    extraHeaders: deviceSignHeaders({ sk: key, method: "GET", url, body: null, identity: deviceIdentity }),
+    extraHeaders: deviceSignHeaders({ sk: key, method: "GET", url, body: null, identity: resolveSignIdentity(auth, deviceIdentity) }),
   })
   if (!Array.isArray(data.data)) throw fail("Croli /models 缺少 data 数组", 502, CODES.upstreamError)
   const present = new Set(data.data.map((row) => row?.id).filter(Boolean))
@@ -214,10 +227,22 @@ export async function importDesktopKey({ authFile, fetchImpl = fetch, env = proc
  * 手动粘贴客户端 Token 导入：magpie 跑在云端 / Docker 时读不到本机 auth.json，走这条。
  * token 可以是 access_token 本身（eyJ… JWT），也可以是整份 auth.json 内容；
  * 单独粘贴的 refreshToken 优先于 JSON 里的 refresh_token。换取结果与本机导入完全一致。
+ *
+ * deviceKey 可选：云端没有本机设备凭据，把 `scripts/export-device-key.mjs` 导出的
+ * croli-device.key 内容（PKCS#8 base64 或 PEM）一并粘贴，存进账号 metadata 随凭证保存，
+ * 之后每次请求用它签名，无需在云端设环境变量或装官方客户端。本机已装客户端可留空。
  */
-export async function importPastedKey({ token, refreshToken, fetchImpl = fetch } = {}) {
+export async function importPastedKey({ token, refreshToken, deviceKey, fetchImpl = fetch } = {}) {
   const raw = String(token ?? "").trim().replace(/^bearer\s+/i, "")
   if (!raw) throw fail("没有粘贴客户端 Token：请复制本机 Croli 客户端 auth.json 里的 access_token", 401, CODES.signInRequired)
+  // 设备私钥在换 Key 之前先本地校验：无效就立刻报清楚，不浪费一次 relay 往返。
+  let deviceKeyB64 = ""
+  if (String(deviceKey ?? "").trim()) {
+    let identity = null
+    try { identity = deviceIdentityFromText(deviceKey) } catch { identity = null }
+    if (!identity) throw fail("设备私钥无效：请粘贴 croli-device.key 的内容（PKCS#8 base64 或 PEM）", 401, CODES.signInRequired)
+    deviceKeyB64 = identity.pkcs8
+  }
   let document
   if (raw.startsWith("{")) {
     try {
@@ -233,7 +258,9 @@ export async function importPastedKey({ token, refreshToken, fetchImpl = fetch }
   }
   const extraRefresh = cleanSecret(refreshToken)
   if (extraRefresh) document = { ...document, refresh_token: extraRefresh }
-  return exchangeAuthDocument(document, { fetchImpl, source: "pasted-client-token" })
+  const result = await exchangeAuthDocument(document, { fetchImpl, source: "pasted-client-token" })
+  if (deviceKeyB64) result.metadata = { ...result.metadata, croliDeviceKey: deviceKeyB64 }
+  return result
 }
 
 export async function fetchCredits(auth, { fetchImpl = fetch, now = Date.now } = {}) {
@@ -301,8 +328,9 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
 
   const method = init?.method ?? request?.method ?? "POST"
   try {
-    // deviceIdentity 只给测试注入固定密钥用；生产路径留空，由本机凭据管理器读取。
-    Object.assign(headers, deviceSignHeaders({ sk: key, method, url, body: body ?? null, identity: deviceIdentity }))
+    // deviceIdentity 只给测试注入固定密钥用；生产路径优先用账号粘贴的设备私钥，
+    // 没有才回退 env / 本机凭据管理器（云端粘贴登录就靠账号里那把）。
+    Object.assign(headers, deviceSignHeaders({ sk: key, method, url, body: body ?? null, identity: resolveSignIdentity(auth, deviceIdentity) }))
   } catch (error) {
     return errorResponse(error?.message ?? String(error), 400, CODES.invalidRequest)
   }

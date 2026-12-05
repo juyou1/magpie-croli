@@ -2,6 +2,18 @@
 
 ## 未发布
 
+**云端 / Docker 部署支持设备签名（导出本机设备私钥带过去）**
+
+- 网关对每个请求强制设备签名，私钥只在装了官方客户端的 Windows 本机凭据管理器里；云端读不到，粘贴 Token 换到的网关 Key 也无法签名，报「未找到 Croli 设备凭据」。
+- `loadDeviceIdentity()` 新增可移植私钥源：`CROLI_DEVICE_KEY_PKCS8`（直接给 PKCS#8 base64 或 PEM）或 `CROLI_DEVICE_KEY_FILE`（指向含同样内容的文件）。显式提供者优先，都没给才回退本机 Windows 凭据；私钥仍只在进程内缓存，不落盘。显式私钥无效时报 `croli_device_key_invalid`，不误报「未找到凭据」。
+- 新增 `scripts/export-device-key.mjs`：在 Windows 本机读出设备私钥打到 stdout（device_id 打到 stderr），供云端设置上述环境变量。
+- 「粘贴客户端 Token 导入」新增第三栏「设备私钥」（可选）：粘贴 `croli-device.key` 内容（PKCS#8 base64 或 PEM），登录时本地校验后存进账号 `metadata.croliDeviceKey`，随凭证保存、续期保留；`forwardRequest` / `fetchLiveModels` 优先用它签名。优先级：登录粘贴 > 环境变量 > 本机凭据。云端从此纯粘贴即可，无需设环境变量或装客户端。
+- 新增 `deviceIdentityFromText()`（按内容缓存身份）；新增 9 条回归用例（云端 env / 文件 / PEM 与优先级 / 无效私钥 / 粘贴保存与签名 / 无效私钥快速失败 / 目录签名 / 文本解析与缓存）。
+
+**修复沙箱宿主下设备凭据误报缺失**
+
+- magpie 把插件子进程关进沙箱（`LingxiSandboxUsers`），`%TEMP%` 不可写时 `Add-Type` 编译 C# 落临时文件被拒（`UnauthorizedAccessException`），脚本中止后误报「未找到 Croli 设备凭据」。`readCredentialFromWindows()` 现在探测可写临时目录，把子进程 `TEMP/TMP` 指到宿主 `plugin-work`（正常环境 `%TEMP%` 可写时原样不动）；`powershell.exe` 先用 `SystemRoot` 绝对路径再回退裸名，净化 PATH 下不再 ENOENT。
+
 **第一种登录方式改为手动粘贴客户端 Token**
 
 - 「从本机 Croli 登录态导入 API Key」改为「粘贴客户端 Token 导入 API Key」：magpie 跑在云端 / Docker 时读不到本机 `auth.json`，现在直接粘贴 `access_token`（或整份 `auth.json` 内容）即可换取网关 Key；可选粘贴 `refresh_token` 保留自动续期。

@@ -20,7 +20,7 @@
 
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign } from "node:crypto"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, writeFileSync, unlinkSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -157,13 +157,82 @@ let memo = null
  * @param {{ exec?: Function, env?: object, platform?: string, refresh?: boolean }} [options]
  * @returns {{ key: import("node:crypto").KeyObject, publicKey: import("node:crypto").KeyObject, deviceId: string, pkcs8: string } | null}
  */
+// 把显式提供的设备私钥归一成 PKCS#8 base64：接受裸 base64（含 base64url）或 PEM。
+// 不合法返回空串，让调用方回退本机凭据。
+function normalizePkcs8(text) {
+  let s = String(text ?? "").trim()
+  if (!s) return ""
+  if (s.includes("-----BEGIN")) {
+    s = s.replace(/-----BEGIN [^-]+-----/g, "").replace(/-----END [^-]+-----/g, "")
+  }
+  s = s.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/")
+  // PKCS#8 DER 的 base64 以 M 开头（0x30 SEQUENCE）。
+  if (!s.startsWith("M") || !/^[A-Za-z0-9+/=]+$/.test(s)) return ""
+  return s
+}
+
+// 云端 / Docker / 非 Windows 没有本机凭据管理器，读不到 secret:free-device-key.croli。
+// 允许把本机导出的设备私钥显式带过去：CROLI_DEVICE_KEY_PKCS8 直接给 base64/PEM，
+// 或 CROLI_DEVICE_KEY_FILE 指向含同样内容的文件。私钥仍只在进程内缓存，不落盘。
+function readPortableDeviceKey(env) {
+  const inline = normalizePkcs8(env?.CROLI_DEVICE_KEY_PKCS8)
+  if (inline) return inline
+  const file = String(env?.CROLI_DEVICE_KEY_FILE ?? "").trim()
+  if (file) {
+    try {
+      const fromFile = normalizePkcs8(readFileSync(file, "utf8"))
+      if (fromFile) return fromFile
+    } catch { /* 文件读不到，回退本机凭据 */ }
+  }
+  return null
+}
+
+// 登录时粘贴的设备私钥（存在账号 metadata.croliDeviceKey）按内容缓存身份，
+// 避免每次请求都重新解析 PKCS#8。键是归一后的 base64，账号数量有限，不会无界增长。
+const identityByText = new Map()
+
+/**
+ * 把一段设备私钥文本（PKCS#8 base64 / base64url / PEM）解析成设备身份。
+ * 格式不合法返回 null；格式像但解析失败抛 croli_device_key_invalid。
+ * 供登录粘贴与按账号签名用；与本机凭据的 loadDeviceIdentity 互不影响。
+ */
+export function deviceIdentityFromText(text) {
+  const b64 = normalizePkcs8(text)
+  if (!b64) return null
+  const cached = identityByText.get(b64)
+  if (cached) return cached
+  let identity
+  try {
+    identity = identityFromPkcs8(b64)
+  } catch {
+    const error = new Error("设备私钥无效（需 PKCS#8 base64 或 PEM）")
+    error.code = "croli_device_key_invalid"
+    throw error
+  }
+  identityByText.set(b64, identity)
+  return identity
+}
+
 export function loadDeviceIdentity({ exec, env = process.env, platform = process.platform, refresh = false } = {}) {
   // 测试/CI 用：显式关掉本机凭据，验证「没有设备私钥」的机器也能跑全部用例。
   if (env?.CROLI_DEVICE_KEY_DISABLE === "1") return null
   if (!refresh && memo) return memo
-  const b64 = readCredentialFromWindows({ exec, env, platform })
+  // 显式提供的私钥优先（云端就靠它）；都没给才读本机 Windows 凭据。
+  const portable = readPortableDeviceKey(env)
+  const b64 = portable ?? readCredentialFromWindows({ exec, env, platform })
   if (!b64) return null
-  const identity = identityFromPkcs8(b64)
+  let identity
+  try {
+    identity = identityFromPkcs8(b64)
+  } catch {
+    // 显式给的私钥解析失败：报清楚，别误报「未找到凭据」让用户去装客户端。
+    if (portable) {
+      const error = new Error("CROLI_DEVICE_KEY_PKCS8 / CROLI_DEVICE_KEY_FILE 提供的设备私钥无效（需 PKCS#8 base64 或 PEM）")
+      error.code = "croli_device_key_invalid"
+      throw error
+    }
+    return null
+  }
   memo = identity
   return identity
 }
@@ -171,6 +240,7 @@ export function loadDeviceIdentity({ exec, env = process.env, platform = process
 /** 测试用：清掉进程内缓存。 */
 export function resetDeviceIdentityCache() {
   memo = null
+  identityByText.clear()
 }
 
 /**

@@ -89,7 +89,7 @@ magpie plugin add github:MYCF711/magpie-croli
 
 然后三选一：
 
-1. **粘贴客户端 Token**：在 Croli 供应商卡片选择「粘贴客户端 Token 导入 API Key」，粘贴本机 Croli 客户端 `auth.json` 里的 `access_token`（`eyJ…` 开头的 JWT，也可整份 `auth.json` 内容）；可选再填 `refresh_token` 用于自动续期。适合 magpie 跑在云端 / Docker、读不到本机登录态的部署。导入只发生一次，之后聊天只用独立网关 Key，不启动客户端进程；续期时会读一次本机 `Croli/auth.json` 跟进最新会话，避免和官方客户端抢 refresh token。设备签名只用本机凭据管理器里的设备私钥。
+1. **粘贴客户端 Token**：在 Croli 供应商卡片选择「粘贴客户端 Token 导入 API Key」，粘贴本机 Croli 客户端 `auth.json` 里的 `access_token`（`eyJ…` 开头的 JWT，也可整份 `auth.json` 内容）；可选再填 `refresh_token` 用于自动续期。适合 magpie 跑在云端 / Docker、读不到本机登录态的部署。导入只发生一次，之后聊天只用独立网关 Key，不启动客户端进程；续期时会读一次本机 `Croli/auth.json` 跟进最新会话，避免和官方客户端抢 refresh token。第三栏「设备私钥」可选：云端 / Docker 没有本机凭据，把 `croli-device.key` 的内容一并粘贴即可随账号保存、自动签名（见下方「云端部署」）；本机已装客户端可留空，默认用本机凭据管理器里的设备私钥。
 2. **邀请注册**：选择「使用邀请链接注册并导入」，在 `inviteSource` 下拉中选择最新账号、指定账号或手动邀请码；默认首选账号并记住选择，仅新注册账号有效。
 3. **手动粘贴**：选择「Croli 网关 API Key」，粘贴 `csk_...`。
 
@@ -118,6 +118,24 @@ curl http://127.0.0.1:3425/v1/models
 打开 Croli 客户端登录一次即可（插件会从 Windows 凭据管理器读取设备私钥并自动重签）。
 这条错误是 `400`（`code: invalid_request`）：插件**没有把请求发出去**，所以它既不会把账号误标成登录失效，
 也换号换模型都没用 —— 该修的是本机客户端，不是 magpie 里的账号。
+**云端 / Docker 报这条**是另一回事：那台机器没有 Windows 凭据管理器，粘贴 Token 换到的网关 Key 也没法签名。
+按下面「云端部署」把本机设备私钥带过去即可。
+
+**云端 / Docker 部署怎么拿到设备私钥？**
+网关对每个请求都强制设备签名，私钥只存在于装了官方客户端的 Windows 本机。云端没有这把钥匙，先从本机导出：
+
+```bash
+# 在装了 Croli 客户端的 Windows 本机跑（私钥 base64 打到 stdout，device_id 打到 stderr）
+node scripts/export-device-key.mjs > croli-device.key
+```
+
+然后二选一（私钥是敏感凭据，妥善保管，别提交进仓库）：
+
+- **推荐：登录时直接粘贴。** 在「粘贴客户端 Token 导入 API Key」的第三栏「设备私钥」里粘贴 `croli-device.key` 的内容（PKCS#8 base64 或 PEM）。私钥随账号凭证一起保存、续期时保留，之后每次请求自动用它签名——云端不用设环境变量、不用装官方客户端。本机已装客户端可留空。
+- **或：设环境变量。** `CROLI_DEVICE_KEY_FILE=/path/to/croli-device.key`（指向文件）或 `CROLI_DEVICE_KEY_PKCS8="<那行 base64>"`（直接给值，也接受 PEM）。
+
+优先级：登录粘贴的私钥 > 环境变量 > 本机 Windows 凭据管理器。私钥只在进程内缓存签名，不额外落盘。
+设好后云端即可正常签名调用。
 
 **模型调用报「Croli 拒绝了本机设备签名」怎么办？**
 这句是**上游**回的（`403 access_denied`，文案里会提到把 Croli 升级到 0.0.18 及以上）。

@@ -219,10 +219,18 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
               placeholder: "auth.json 里的 refresh_token；留空则 JWT 过期后需重新粘贴",
               placement: "top",
             },
+            {
+              type: "text",
+              key: "deviceKey",
+              message: "设备私钥（云端 / Docker 必填，本机已装客户端可留空）",
+              placeholder: "croli-device.key 的内容；在本机跑 node scripts/export-device-key.mjs 导出",
+              placement: "top",
+            },
           ],
           async authorize(inputs = {}) {
             const token = inputs.clientToken
             const refreshToken = inputs.clientRefreshToken
+            const deviceKey = inputs.deviceKey
             return {
               url: "https://www.croli.net/",
               instructions: "用粘贴的客户端 Token 换取网关 Key；不会打开浏览器，之后可脱离客户端使用。",
@@ -230,7 +238,7 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
               opened: true,
               callback: async () => {
                 try {
-                  const imported = await importPastedKey({ token, refreshToken, fetchImpl: _options.fetchImpl })
+                  const imported = await importPastedKey({ token, refreshToken, deviceKey, fetchImpl: _options.fetchImpl })
                   return {
                     type: "success",
                     access: imported.key,

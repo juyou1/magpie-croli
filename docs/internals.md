@@ -40,6 +40,16 @@ DSH / 其他 OpenAI 客户端
 
 纯 API Key 不进入刷新链，聊天始终不依赖官方客户端进程。网关目录没有返回 `sk` 的 TTL；Key 被吊销或轮换时，重新导入即可。
 
+### 设备私钥的来源（本机 / 云端）
+
+网关对每个请求强制设备签名，私钥是 Croli 客户端注册到本机 Windows 凭据管理器 `secret:free-device-key.croli` 的 ECDSA P-256（PKCS#8）。`forwardRequest` / `fetchLiveModels` 经 `resolveSignIdentity()` 按优先级取私钥：
+
+1. **账号粘贴的私钥** `auth.metadata.croliDeviceKey`：「粘贴客户端 Token 导入」第三栏粘贴 `croli-device.key` 内容，`importPastedKey()` 登录时本地校验（`deviceIdentityFromText()`）后存进 metadata，随凭证被宿主保存、`refreshAccount()` 续期时 spread 保留。云端纯粘贴即可，无需环境变量或客户端。
+2. **环境变量** `CROLI_DEVICE_KEY_PKCS8`（内联 PKCS#8 base64 或 PEM）或 `CROLI_DEVICE_KEY_FILE`（指向含同样内容的文件）——`loadDeviceIdentity()` 读取，`scripts/export-device-key.mjs` 在 Windows 本机导出。
+3. 都没给才回退本机 Windows 凭据管理器（`readCredentialFromWindows`，非 Windows 返回 null）。
+
+显式私钥（账号或 env）无效抛 `croli_device_key_invalid`，不误报「未找到凭据」。`CROLI_DEVICE_KEY_DISABLE=1` 短路本机/env 读取（CI 用）。私钥只在进程内缓存（`memo` / `identityByText`），不额外落盘。粘贴 Token 换到的 `csk_` Key 与设备私钥是两件事：前者是网关鉴权，后者是每请求签名，云端两者都要有。
+
 ## 提示词与请求原样性
 
 `forwardRequest()` 只做这些事情：

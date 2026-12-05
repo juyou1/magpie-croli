@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { deviceIdOf, deviceSignHeaders, loadDeviceIdentity, readCredentialFromWindows, resetDeviceIdentityCache } from "../src/device-sign.mjs"
+import { deviceIdOf, deviceSignHeaders, deviceIdentityFromText, loadDeviceIdentity, readCredentialFromWindows, resetDeviceIdentityCache } from "../src/device-sign.mjs"
 
 const sha256hex = (data) => createHash("sha256").update(data).digest("hex")
 
@@ -178,5 +178,103 @@ test("沙箱 %TEMP% 不可写：子进程 TEMP/TMP 回退到宿主 plugin-work�
   } finally {
     process.chdir(prevCwd)
     rmSync(sandbox, { recursive: true, force: true })
+  }
+})
+
+test("云端：CROLI_DEVICE_KEY_PKCS8 在非 Windows 上直接提供私钥，不跑 PowerShell", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  resetDeviceIdentityCache()
+  try {
+    const identity = loadDeviceIdentity({
+      platform: "linux",
+      exec: () => { throw new Error("云端不应该执行 PowerShell") },
+      env: { CROLI_DEVICE_KEY_DISABLE: "0", CROLI_DEVICE_KEY_PKCS8: pkcs8 },
+    })
+    assert.equal(identity.deviceId, deviceIdOf(publicKey))
+  } finally {
+    resetDeviceIdentityCache()
+  }
+})
+
+test("云端：CROLI_DEVICE_KEY_FILE 指向私钥文件也能读", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  const dir = mkdtempSync(join(tmpdir(), "croli-keyfile-"))
+  const file = join(dir, "device.key")
+  writeFileSync(file, pkcs8 + "\n")
+  resetDeviceIdentityCache()
+  try {
+    const identity = loadDeviceIdentity({
+      platform: "linux",
+      exec: () => { throw new Error("不应该执行 PowerShell") },
+      env: { CROLI_DEVICE_KEY_DISABLE: "0", CROLI_DEVICE_KEY_FILE: file },
+    })
+    assert.equal(identity.deviceId, deviceIdOf(publicKey))
+  } finally {
+    resetDeviceIdentityCache()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("显式私钥优先于本机凭据；PEM 格式也接受", () => {
+  const explicit = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const local = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pemExplicit = explicit.privateKey.export({ format: "pem", type: "pkcs8" })
+  const pkcs8Local = local.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  resetDeviceIdentityCache()
+  try {
+    const identity = loadDeviceIdentity({
+      platform: "win32",
+      exec: () => pkcs8Local, // 本机凭据是 local
+      env: { CROLI_DEVICE_KEY_DISABLE: "0", CROLI_DEVICE_KEY_PKCS8: pemExplicit }, // 显式给 explicit（PEM）
+    })
+    assert.equal(identity.deviceId, deviceIdOf(explicit.publicKey)) // 用显式那把
+  } finally {
+    resetDeviceIdentityCache()
+  }
+})
+
+test("显式私钥无效时报清楚，不误报「未找到凭据」", () => {
+  const notPkcs8 = Buffer.from([0x30, 0x03, 0x01, 0x01, 0xff]).toString("base64") // 形似 base64 但不是合法 PKCS#8
+  resetDeviceIdentityCache()
+  try {
+    assert.throws(
+      () => loadDeviceIdentity({
+        platform: "linux",
+        env: { CROLI_DEVICE_KEY_DISABLE: "0", CROLI_DEVICE_KEY_PKCS8: notPkcs8 },
+      }),
+      (error) => error.code === "croli_device_key_invalid",
+    )
+  } finally {
+    resetDeviceIdentityCache()
+  }
+})
+
+test("deviceIdentityFromText：登录粘贴的私钥解析成身份，base64/PEM 都收，按内容缓存", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  const pem = privateKey.export({ format: "pem", type: "pkcs8" })
+  resetDeviceIdentityCache()
+  try {
+    const a = deviceIdentityFromText(pkcs8)
+    const b = deviceIdentityFromText(pem)
+    assert.equal(a.deviceId, deviceIdOf(publicKey))
+    assert.equal(b.deviceId, a.deviceId)
+    assert.equal(a, b, "同一把钥匙（归一后相同）应命中缓存，返回同一身份对象")
+    assert.equal(deviceIdentityFromText("不是私钥"), null, "格式不合法返回 null")
+    assert.equal(deviceIdentityFromText(""), null)
+  } finally {
+    resetDeviceIdentityCache()
+  }
+})
+
+test("deviceIdentityFromText：形似 base64 的非法 PKCS#8 抛 croli_device_key_invalid", () => {
+  const notPkcs8 = Buffer.from([0x30, 0x03, 0x01, 0x01, 0xff]).toString("base64")
+  resetDeviceIdentityCache()
+  try {
+    assert.throws(() => deviceIdentityFromText(notPkcs8), (error) => error.code === "croli_device_key_invalid")
+  } finally {
+    resetDeviceIdentityCache()
   }
 })
