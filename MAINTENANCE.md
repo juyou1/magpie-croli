@@ -9,15 +9,15 @@
 | 插件 | `magpie-croli` |
 | 显示名 | `Croli 免费模型 Croli Free Models` |
 | provider | `croli` |
-| 当前版本 | `0.1.11`（GitHub 源码与 Release，未发 npm） |
+| 当前版本 | `0.1.12`（GitHub 源码与 Release，未发 npm） |
 | 上游脚手架 | `MYCF711/magpie-plugin-scaffold` v0.3.14 / `d4c7a5014f64f3582b92a9a3e543949b57c6e96c` |
 | 定位 | 静态表 8 条按上游目录实时过滤，本机设备签名直通，零客户端提示词注入 |
 
-## 二、当前状态（2026-12-02）
+## 二、当前状态（2026-12-05）
 
 ```text
-分支        main（GitHub MYCF711/magpie-croli）
-版本        0.1.11（吸收二改维护版 0.1.8–0.1.10）
+分支        main（GitHub juyou1/magpie-croli，上游 MYCF711/magpie-croli）
+版本        0.1.12（云端设备签名：登录粘贴设备私钥 + 沙箱 TEMP 修复）
 发布状态    GitHub 源码与 Release；无 npm
 ```
 
