@@ -14,6 +14,9 @@ export const BASE = "https://ds.croli.net/v1"
 export const RELAY_SEARCH = "https://api.croli.net/relay/api/relay/search"
 export const CREDITS_BALANCE = "https://ds.croli.net/credits/v1/account/balance"
 
+// 上游渠道/线路暂时不可用、可换一条新连接重试的状态码（免费池间歇异常，见 CORE_MODEL_IDS 注释）。
+const RETRIABLE_STATUS = new Set([502, 503, 504])
+
 /**
  * 账号可用性判据：登录时只要求中转资源覆盖这几个。
  *
@@ -298,7 +301,7 @@ function gatewayUrl(input) {
 }
 
 /** 只改鉴权、模型前缀和 stream usage；messages/system/tools 保持原样。 */
-export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity } = {}) {
+export async function forwardRequest(input, init, auth, { fetchImpl = fetch, includeUsage = true, deviceIdentity, retry = {} } = {}) {
   let key
   let url
   try {
@@ -335,21 +338,36 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
     return errorResponse(error?.message ?? String(error), 400, CODES.invalidRequest)
   }
 
-  try {
-    const response = await fetchImpl(url, {
-      method,
-      headers,
-      body,
-      signal: init?.signal ?? request?.signal ?? AbortSignal.timeout(300_000),
-      redirect: "error",
-    })
+  // 免费池到 Cloudflare 的线路时通时断，上游渠道也会间歇 502/503/504（见 CORE_MODEL_IDS 注释里
+  // grok-4.6 的 "No available channel"）。连接被掐断、或拿到这三种状态时，换一条新连接重试；
+  // 200/SSE 一旦拿到就原样返回，绝不读流。用户取消或总超时触发后不再重试。
+  const { attempts = 3, backoffMs = 1000 } = retry
+  const signal = init?.signal ?? request?.signal ?? AbortSignal.timeout(300_000)
+  let lastError
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (signal.aborted) break
+    let response
+    try {
+      response = await fetchImpl(url, { method, headers, body, signal, redirect: "error" })
+    } catch (error) {
+      lastError = error
+      if (signal.aborted || attempt === attempts - 1) break
+      await new Promise((resolve) => setTimeout(resolve, backoffMs * (attempt + 1)))
+      continue
+    }
+    // 502/503/504 是上游/线路暂时不可用：错误体很小，先取消释放连接，再换新连接重试。
+    if (RETRIABLE_STATUS.has(response.status) && attempt < attempts - 1 && !signal.aborted) {
+      try { await response.body?.cancel() } catch { /* 取消错误体失败不影响重试 */ }
+      await new Promise((resolve) => setTimeout(resolve, backoffMs * (attempt + 1)))
+      continue
+    }
+    // 200/SSE 原样返回；最后一次仍是 502/503/504 时也原样返回（未取消，body 可读）。
     return rewriteRefusal(response)
-  } catch (error) {
-    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError"
-    return errorResponse(
-      `Croli 网关${timeout ? "超时" : "网络错误"}：${error?.message ?? error}`,
-      timeout ? 504 : 503,
-      timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
-    )
   }
+  const timeout = lastError?.name === "TimeoutError" || lastError?.name === "AbortError"
+  return errorResponse(
+    `Croli 网关${timeout ? "超时" : "网络错误"}：${lastError?.message ?? lastError}`,
+    timeout ? 504 : 503,
+    timeout ? CODES.upstreamTimeout : CODES.upstreamUnavailable,
+  )
 }

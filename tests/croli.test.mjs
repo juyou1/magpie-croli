@@ -118,16 +118,79 @@ test("模型级 400 翻成 404，响应原文保留", async () => {
 test("网络错误与超时分流为 503 / 504", async () => {
   const timeout = await forwardRequest(`${BASE}/chat/completions`, { body: "{}" }, auth, {
     deviceIdentity: TEST_IDENTITY,
+    retry: { attempts: 1 },
     fetchImpl: async () => { throw new DOMException("timed out", "TimeoutError") },
   })
   assert.equal(timeout.status, 504)
   assert.equal((await timeout.json()).error.code, CODES.upstreamTimeout)
   const network = await forwardRequest(`${BASE}/chat/completions`, { body: "{}" }, auth, {
     deviceIdentity: TEST_IDENTITY,
+    retry: { attempts: 1 },
     fetchImpl: async () => { throw new TypeError("fetch failed") },
   })
   assert.equal(network.status, 503)
   assert.equal((await network.json()).error.code, CODES.upstreamUnavailable)
+})
+
+test("上游 502 间歇不可用：换新连接重试，拿到 200/SSE 原样返回", async () => {
+  let calls = 0
+  const sse = new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+  const result = await forwardRequest(`${BASE}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "gpt-6-luna", messages: [], stream: true }) }, auth, {
+    deviceIdentity: TEST_IDENTITY,
+    retry: { backoffMs: 0 },
+    fetchImpl: async () => { calls++; return calls === 1 ? json({ error: "upstream" }, 502) : sse },
+  })
+  assert.equal(calls, 2)
+  assert.equal(result, sse, "重试后拿到的 200/SSE 必须是同一 Response，不读流")
+})
+
+test("上游持续 502：重试耗尽后原样返回最后一次 502，body 仍可读", async () => {
+  let calls = 0
+  const result = await forwardRequest(`${BASE}/chat/completions`, { body: "{}" }, auth, {
+    deviceIdentity: TEST_IDENTITY,
+    retry: { backoffMs: 0 },
+    fetchImpl: async () => { calls++; return json({ error: { message: "No available channel" } }, 502) },
+  })
+  assert.equal(calls, 3)
+  assert.equal(result.status, 502)
+  assert.deepEqual(await result.json(), { error: { message: "No available channel" } })
+})
+
+test("连接被掐断后重试：第二次拿到 200 即返回", async () => {
+  let calls = 0
+  const sse = new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+  const result = await forwardRequest(`${BASE}/chat/completions`, { body: "{}" }, auth, {
+    deviceIdentity: TEST_IDENTITY,
+    retry: { backoffMs: 0 },
+    fetchImpl: async () => { calls++; if (calls === 1) throw new TypeError("The socket connection was closed unexpectedly"); return sse },
+  })
+  assert.equal(calls, 2)
+  assert.equal(result, sse)
+})
+
+test("401/400 业务错误不重试，只发一次", async () => {
+  for (const status of [401, 400]) {
+    let calls = 0
+    const result = await forwardRequest(`${BASE}/chat/completions`, { body: "{}" }, auth, {
+      deviceIdentity: TEST_IDENTITY,
+      retry: { backoffMs: 0 },
+      fetchImpl: async () => { calls++; return json({ error: { message: "x" } }, status) },
+    })
+    assert.equal(calls, 1)
+    assert.equal(result.status, status)
+  }
+})
+
+test("用户取消后不再重试", async () => {
+  let calls = 0
+  const ac = new AbortController()
+  const result = await forwardRequest(`${BASE}/chat/completions`, { body: "{}", signal: ac.signal }, auth, {
+    deviceIdentity: TEST_IDENTITY,
+    retry: { backoffMs: 0 },
+    fetchImpl: async () => { calls++; ac.abort(); throw new TypeError("fetch failed") },
+  })
+  assert.equal(calls, 1)
+  assert.equal(result.status, 503)
 })
 
 test("live 目录只保留四个目标模型，不把隐藏模型带进来", async () => {
